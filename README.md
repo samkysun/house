@@ -28,3 +28,18 @@ SUPABASE_KEY = "sb_publishable_fBxxLpYOBD0GeQ6V6ef6Lw_V-upGzn_"
 ```
 
 密码不放在 secrets 里，全部存在数据库的用户表（加盐哈希）。
+
+## 五、云端自动备份
+
+- 每次增删改后 60 秒内自动备份一次到 GitHub 私有仓库 `samkysun/house-backup`；
+- 每天另存一份 `daily/YYYY-MM-DD.json` 快照；
+- 「⚙️ 数据」页可手动「立即备份」「下载备份」「从云端备份恢复」。
+
+需要在 Streamlit Secrets 里补两项：
+
+```toml
+BACKUP_GH_TOKEN = "GitHub 个人令牌（repo 权限）"
+BACKUP_GH_REPO  = "samkysun/house-backup"
+```
+
+> 备份仓库请务必设为 **Private**（含租客电话等敏感信息）。
