@@ -1,5 +1,5 @@
 streamlit>=1.30
 pandas
 supabase
-streamlit-drawable-canvas
+Pillow
 Pillow
