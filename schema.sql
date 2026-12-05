@@ -55,3 +55,14 @@ alter table hr_tenants  disable row level security;
 alter table hr_leases   disable row level security;
 alter table hr_payments disable row level security;
 alter table hr_expenses disable row level security;
+
+-- 用户表（注册/登录/改密码）
+create table if not exists hr_users (
+  id text primary key,
+  username text unique,
+  pwd text,
+  role text,
+  active boolean,
+  created_at text
+);
+alter table hr_users disable row level security;
