@@ -66,3 +66,10 @@ create table if not exists hr_users (
   created_at text
 );
 alter table hr_users disable row level security;
+
+-- ===== 授权给 anon / authenticated（否则会报 permission denied）=====
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on
+  public.hr_users, public.hr_rooms, public.hr_tenants,
+  public.hr_leases, public.hr_payments, public.hr_expenses
+  to anon, authenticated;
