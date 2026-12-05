@@ -21,7 +21,8 @@ import os
 
 SUPABASE_URL = cfg("SUPABASE_URL", "https://cikdvnuigdmvlyziatfs.supabase.co")
 SUPABASE_KEY = cfg("SUPABASE_KEY", "")
-ADMIN_PASS = cfg("ADMIN_PASS", "888888")
+ADMIN_USER = cfg("ADMIN_USER", "house888")
+ADMIN_PASS = cfg("ADMIN_PASS", "house888")
 
 
 @st.cache_resource
@@ -84,9 +85,10 @@ if "auth" not in st.session_state:
     st.session_state.auth = False
 if not st.session_state.auth:
     st.title("🏠 房屋出租管理系统")
-    pw = st.text_input("管理密码", type="password")
+    un = st.text_input("用户名", value="house888")
+    pw = st.text_input("密码", type="password")
     if st.button("进入", type="primary"):
-        if pw == ADMIN_PASS:
+        if un.strip() == ADMIN_USER and pw == ADMIN_PASS:
             st.session_state.auth = True
             st.rerun()
         else:
