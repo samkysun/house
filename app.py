@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
-"""房屋出租管理系统（Streamlit + Supabase）"""
+"""房屋出租管理系统（Streamlit + Supabase，含用户注册/登录）"""
 import datetime as dt
+import hashlib
 import io
+import os
+import secrets
+import uuid
 
 import pandas as pd
 import streamlit as st
@@ -9,20 +13,18 @@ import streamlit as st
 st.set_page_config(page_title="房屋出租管理", page_icon="🏠", layout="wide")
 
 
-# ---------------- 配置 ----------------
 def cfg(k, default=""):
     try:
-        return st.secrets.get(k, default)
+        v = st.secrets.get(k, None)
+        if v:
+            return v
     except Exception:
-        return os.environ.get(k, default)
+        pass
+    return os.environ.get(k, default)
 
-
-import os
 
 SUPABASE_URL = cfg("SUPABASE_URL", "https://cikdvnuigdmvlyziatfs.supabase.co")
 SUPABASE_KEY = cfg("SUPABASE_KEY", "")
-ADMIN_USER = cfg("ADMIN_USER", "house888")
-ADMIN_PASS = cfg("ADMIN_PASS", "house888")
 
 
 @st.cache_resource
@@ -33,12 +35,17 @@ def sb():
     return create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
-def q(table, **kw):
+def db():
     c = sb()
     if not c:
-        return []
+        st.error("未配置 SUPABASE_KEY（.streamlit/secrets.toml）")
+        st.stop()
+    return c
+
+
+def q(table, **kw):
     try:
-        t = c.table(table).select("*")
+        t = db().table(table).select("*")
         for k, v in kw.items():
             t = t.eq(k, v)
         return t.execute().data or []
@@ -47,29 +54,22 @@ def q(table, **kw):
 
 
 def put(table, row, on="id"):
-    c = sb()
-    if not c:
-        return False, "未配置 SUPABASE_KEY"
     try:
-        c.table(table).upsert(row, on_conflict=on).execute()
+        db().table(table).upsert(row, on_conflict=on).execute()
         return True, ""
     except Exception as e:
-        return False, str(e)[:160]
+        return False, str(e)[:200]
 
 
 def rm(table, rid):
-    c = sb()
-    if not c:
-        return False
     try:
-        c.table(table).delete().eq("id", rid).execute()
+        db().table(table).delete().eq("id", rid).execute()
         return True
     except Exception:
         return False
 
 
 def uid():
-    import uuid
     return uuid.uuid4().hex[:12]
 
 
@@ -80,28 +80,105 @@ def money(x):
         return "0.00"
 
 
-# ---------------- 登录 ----------------
-if "auth" not in st.session_state:
-    st.session_state.auth = False
-if not st.session_state.auth:
-    st.title("🏠 房屋出租管理系统")
-    un = st.text_input("用户名", value="house888")
-    pw = st.text_input("密码", type="password")
-    if st.button("进入", type="primary"):
-        if un.strip() == ADMIN_USER and pw == ADMIN_PASS:
-            st.session_state.auth = True
-            st.rerun()
-        else:
-            st.error("密码不对")
+# ---------------- 密码 ----------------
+def hash_pwd(pwd):
+    salt = secrets.token_hex(8)
+    h = hashlib.pbkdf2_hmac("sha256", pwd.encode(), salt.encode(), 120000).hex()
+    return f"{salt}${h}"
+
+
+def check_pwd(pwd, stored):
+    try:
+        salt, h = str(stored).split("$", 1)
+    except Exception:
+        return False
+    return hashlib.pbkdf2_hmac("sha256", pwd.encode(), salt.encode(),
+                               120000).hex() == h
+
+
+def find_user(name):
+    rows = q("hr_users", username=name)
+    return rows[0] if rows else None
+
+
+# ---------------- 未登录界面 ----------------
+if "user" not in st.session_state:
+    st.session_state.user = None
+
+if not st.session_state.user:
+    st.title("🏠 房屋出租管理")
+    st.caption("第一次使用请先「注册」，第一个注册的账号自动成为管理员。")
+    t1, t2 = st.tabs(["登录", "注册"])
+    with t1:
+        u = st.text_input("用户名", key="li_u")
+        p = st.text_input("密码", type="password", key="li_p")
+        if st.button("登录", type="primary", key="li_go"):
+            row = find_user(u.strip())
+            if not row:
+                st.error("用户名不存在")
+            elif not row.get("active", True):
+                st.error("该账号已被停用")
+            elif check_pwd(p, row.get("pwd", "")):
+                st.session_state.user = {"username": row["username"],
+                                         "role": row.get("role", "user")}
+                st.rerun()
+            else:
+                st.error("密码不对")
+    with t2:
+        nu = st.text_input("新用户名", key="rg_u")
+        np1 = st.text_input("密码（至少 6 位）", type="password", key="rg_p1")
+        np2 = st.text_input("再输一次", type="password", key="rg_p2")
+        if st.button("注册", key="rg_go"):
+            nu = nu.strip()
+            if len(nu) < 3:
+                st.error("用户名至少 3 位")
+            elif find_user(nu):
+                st.error("用户名已存在")
+            elif len(np1) < 6:
+                st.error("密码至少 6 位")
+            elif np1 != np2:
+                st.error("两次密码不一致")
+            else:
+                role = "admin" if not q("hr_users") else "user"
+                ok, err = put("hr_users", {
+                    "id": uid(), "username": nu, "pwd": hash_pwd(np1),
+                    "role": role, "active": True,
+                    "created_at": dt.datetime.now().isoformat(timespec="seconds")})
+                if ok:
+                    st.success(f"注册成功（角色：{role}），请到「登录」页登录")
+                else:
+                    st.error(f"失败：{err}")
     st.stop()
+
+# ---------------- 已登录 ----------------
+ME = st.session_state.user
+IS_ADMIN = ME["role"] == "admin"
+
+with st.sidebar:
+    st.markdown(f"**{ME['username']}**（{'管理员' if IS_ADMIN else '普通用户'}）")
+    if st.button("退出登录", key="logout"):
+        st.session_state.user = None
+        st.rerun()
+    with st.expander("🔑 修改密码"):
+        o = st.text_input("原密码", type="password", key="chg_o")
+        n1 = st.text_input("新密码", type="password", key="chg_n1")
+        n2 = st.text_input("确认新密码", type="password", key="chg_n2")
+        if st.button("保存新密码", key="chg_go"):
+            row = find_user(ME["username"])
+            if not check_pwd(o, row.get("pwd", "")):
+                st.error("原密码不对")
+            elif len(n1) < 6:
+                st.error("新密码至少 6 位")
+            elif n1 != n2:
+                st.error("两次不一致")
+            else:
+                ok, err = put("hr_users", {**row, "pwd": hash_pwd(n1)})
+                st.success("已修改，下次用新密码登录") if ok else st.error(err)
 
 st.title("🏠 房屋出租管理")
-if not SUPABASE_KEY:
-    st.error("还没有配置 SUPABASE_KEY：请到 .streamlit/secrets.toml 填入 "
-             "Supabase 的 anon key（Project Settings → API → anon public）。")
-    st.stop()
 
-tabs = st.tabs(["📊 概览", "🏠 房源", "👤 租客", "📄 合同", "💰 收租台账", "🧾 支出", "⚙️ 数据"])
+tabs = st.tabs(["📊 概览", "🏠 房源", "👤 租客", "📄 合同", "💰 收租台账",
+                "🧾 支出", "⚙️ 数据"] + (["👥 用户"] if IS_ADMIN else []))
 
 rooms = q("hr_rooms")
 tenants = q("hr_tenants")
@@ -109,14 +186,13 @@ leases = q("hr_leases")
 pays = q("hr_payments")
 exps = q("hr_expenses")
 
-# ---------------- 概览 ----------------
 with tabs[0]:
     c1, c2, c3, c4 = st.columns(4)
     total_rooms = len(rooms)
     rented = sum(1 for r in rooms if str(r.get("status")) == "已租")
     c1.metric("房间总数", total_rooms)
     c2.metric("已租", rented)
-    c3.metric("出租率", f"{(rented/total_rooms*100 if total_rooms else 0):.0f}%")
+    c3.metric("出租率", f"{(rented / total_rooms * 100 if total_rooms else 0):.0f}%")
     month = dt.date.today().strftime("%Y-%m")
     inc = sum(float(p.get("amount") or 0) for p in pays
               if str(p.get("month")) == month and str(p.get("kind")) == "租金")
@@ -124,21 +200,17 @@ with tabs[0]:
               if str(e.get("month")) == month)
     c4.metric(f"{month} 净收入", money(inc - exp))
     st.caption(f"{month}：租金收入 {money(inc)}｜支出 {money(exp)}")
-
     if pays:
         df = pd.DataFrame(pays)
         df["month"] = df["month"].astype(str)
         g = df[df["kind"] == "租金"].groupby("month")["amount"].sum().tail(12)
         st.markdown("**近 12 个月租金收入**")
         st.bar_chart(g)
-
-    # 欠费提醒
     due = [p for p in pays if str(p.get("status")) == "未收"]
     if due:
         st.warning(f"有 {len(due)} 笔未收租金，合计 "
                    f"{money(sum(float(p.get('amount') or 0) for p in due))}")
 
-# ---------------- 房源 ----------------
 with tabs[1]:
     st.subheader("房源 / 房间")
     with st.form("room_form", clear_on_submit=True):
@@ -167,21 +239,16 @@ with tabs[1]:
             rm("hr_rooms", rid)
             st.rerun()
 
-# ---------------- 租客 ----------------
 with tabs[2]:
     st.subheader("租客")
     with st.form("tenant_form", clear_on_submit=True):
-        a, b, c = st.columns(3)
+        a, b = st.columns(2)
         with a:
             tname = st.text_input("姓名")
             phone = st.text_input("电话")
         with b:
             idno = st.text_input("证件号")
             tnote = st.text_input("备注")
-        with c:
-            st.write("")
-            st.write("")
-            st.caption("一份合同只能绑定一个租客")
         if st.form_submit_button("➕ 添加租客", type="primary"):
             ok, err = put("hr_tenants", {"id": uid(), "name": tname, "phone": phone,
                                          "idno": idno, "note": tnote})
@@ -192,7 +259,6 @@ with tabs[2]:
         df.columns = ["ID", "姓名", "电话", "证件", "备注"]
         st.dataframe(df, use_container_width=True, hide_index=True)
 
-# ---------------- 合同 ----------------
 with tabs[3]:
     st.subheader("租赁合同")
     if not rooms or not tenants:
@@ -227,18 +293,15 @@ with tabs[3]:
         if leases:
             rn = {r["id"]: r["name"] for r in rooms}
             tn = {t["id"]: t["name"] for t in tenants}
-            rows = []
-            for l in leases:
-                rows.append({"房间": rn.get(l.get("room_id"), "?"),
-                             "租客": tn.get(l.get("tenant_id"), "?"),
-                             "起": l.get("start"), "止": l.get("end"),
-                             "月租": l.get("rent"), "押金": l.get("deposit"),
-                             "生效": "是" if l.get("active") else "否",
-                             "ID": l.get("id")})
+            rows = [{"房间": rn.get(l.get("room_id"), "?"),
+                     "租客": tn.get(l.get("tenant_id"), "?"),
+                     "起": l.get("start"), "止": l.get("end"),
+                     "月租": l.get("rent"), "押金": l.get("deposit"),
+                     "生效": "是" if l.get("active") else "否"}
+                    for l in leases]
             st.dataframe(pd.DataFrame(rows), use_container_width=True,
                          hide_index=True)
 
-# ---------------- 收租台账 ----------------
 with tabs[4]:
     st.subheader("收租台账")
     if not leases:
@@ -278,29 +341,25 @@ with tabs[4]:
             if todo:
                 pid = st.selectbox("登记收款", [p["id"] for p in todo],
                                    format_func=lambda i: next(
-                                       (f"{rn.get(p.get('room_id'),'?')} {p.get('kind')} "
-                                        f"{money(p.get('amount'))}" for p in pays
-                                        if p["id"] == i), i))
+                                       (f"{rn.get(p.get('room_id'), '?')} "
+                                        f"{p.get('kind')} {money(p.get('amount'))}"
+                                        for p in pays if p["id"] == i), i))
                 if st.button("✅ 标记已收", key="mark_paid"):
                     p0 = next(p for p in pays if p["id"] == pid)
                     put("hr_payments", {**p0, "status": "已收",
                                         "paid_at": str(dt.date.today())})
                     st.rerun()
 
-# ---------------- 支出 ----------------
 with tabs[5]:
     st.subheader("支出")
     with st.form("exp_form", clear_on_submit=True):
-        a, b, c = st.columns(3)
+        a, b = st.columns(2)
         with a:
             em = st.text_input("月份", value=dt.date.today().strftime("%Y-%m"))
             item = st.text_input("项目", placeholder="水电/维修/物业")
         with b:
             amt = st.number_input("金额", 0.0, 1000000.0, 0.0, 10.0)
             note = st.text_input("备注")
-        with c:
-            st.write("")
-            st.write("")
         if st.form_submit_button("➕ 添加支出", type="primary"):
             ok, err = put("hr_expenses", {"id": uid(), "month": em, "item": item,
                                           "amount": amt, "note": note})
@@ -310,7 +369,6 @@ with tabs[5]:
         st.dataframe(pd.DataFrame(exps)[["month", "item", "amount", "note"]],
                      use_container_width=True, hide_index=True)
 
-# ---------------- 数据 ----------------
 with tabs[6]:
     st.subheader("数据导出 / 备份")
     st.caption("建议每周点一次下载，留一份本地备份。")
@@ -323,3 +381,33 @@ with tabs[6]:
                                buf.getvalue().encode("utf-8-sig"),
                                file_name=f"{name}.csv", mime="text/csv",
                                key=f"dl_{name}")
+
+if IS_ADMIN and len(tabs) >= 8:
+    with tabs[7]:
+        st.subheader("用户管理")
+        users = q("hr_users")
+        if users:
+            st.dataframe(pd.DataFrame(
+                [{"用户名": u.get("username"), "角色": u.get("role"),
+                  "状态": "启用" if u.get("active", True) else "停用",
+                  "创建": u.get("created_at")} for u in users]),
+                use_container_width=True, hide_index=True)
+            sel = st.selectbox("选择用户", [u["id"] for u in users],
+                               format_func=lambda i: next(
+                                   (u["username"] for u in users if u["id"] == i), i))
+            c1, c2 = st.columns(2)
+            with c1:
+                tmp = st.text_input("重置密码为", type="password", key="adm_reset")
+                if st.button("🔁 重置密码", key="adm_reset_go"):
+                    row = next(u for u in users if u["id"] == sel)
+                    if len(tmp) < 6:
+                        st.error("至少 6 位")
+                    else:
+                        ok, err = put("hr_users", {**row, "pwd": hash_pwd(tmp)})
+                        st.success("已重置") if ok else st.error(err)
+            with c2:
+                row = next(u for u in users if u["id"] == sel)
+                if row["username"] != ME["username"]:
+                    if st.button("🚫 停用 / 启用", key="adm_toggle"):
+                        put("hr_users", {**row, "active": not row.get("active", True)})
+                        st.rerun()
