@@ -42,3 +42,4 @@ except Exception as _e:
 # 去掉重复的 set_page_config（加载器已经调用过）
 _code = re.sub(r"^\s*st\.set_page_config\([^)]*\)\s*$", "", _code, flags=re.M)
 exec(compile(_code, "house_app", "exec"), globals())
+# build 2026-12-05 20:15:34
