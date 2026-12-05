@@ -56,6 +56,7 @@ def q(table, **kw):
 def put(table, row, on="id"):
     try:
         db().table(table).upsert(row, on_conflict=on).execute()
+        st.session_state["_bk_dirty"] = True
         return True, ""
     except Exception as e:
         return False, str(e)[:200]
@@ -64,9 +65,99 @@ def put(table, row, on="id"):
 def rm(table, rid):
     try:
         db().table(table).delete().eq("id", rid).execute()
+        st.session_state["_bk_dirty"] = True
         return True
     except Exception:
         return False
+
+
+# ---------------- 云端自动备份（GitHub 私有仓库） ----------------
+BACKUP_TOKEN = cfg("BACKUP_GH_TOKEN", "")
+BACKUP_REPO = cfg("BACKUP_GH_REPO", "samkysun/house-backup")
+BACKUP_BRANCH = cfg("BACKUP_GH_BRANCH", "main")
+_TABLES = ["hr_users", "hr_rooms", "hr_tenants", "hr_leases",
+           "hr_payments", "hr_expenses"]
+
+
+def _bk_headers():
+    return {"Authorization": f"Bearer {BACKUP_TOKEN}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "house-backup"}
+
+
+def _bk_put(path, text, msg="house backup"):
+    """把文本写到备份仓库的 path（自动新建/更新）"""
+    import base64
+    import json as _j
+    import urllib.request
+    if not BACKUP_TOKEN:
+        return False, "未配置 BACKUP_GH_TOKEN"
+    url = f"https://api.github.com/repos/{BACKUP_REPO}/contents/{path}"
+    body = {"message": msg,
+            "content": base64.b64encode(text.encode("utf-8")).decode(),
+            "branch": BACKUP_BRANCH}
+    try:
+        rq = urllib.request.Request(f"{url}?ref={BACKUP_BRANCH}",
+                                    headers=_bk_headers())
+        sha = _j.loads(urllib.request.urlopen(rq, timeout=30).read().decode())["sha"]
+        body["sha"] = sha
+    except Exception:
+        pass
+    try:
+        rq = urllib.request.Request(
+            url, data=_j.dumps(body).encode(),
+            headers={**_bk_headers(), "Content-Type": "application/json"},
+            method="PUT")
+        urllib.request.urlopen(rq, timeout=60)
+        return True, ""
+    except Exception as e:
+        return False, str(e)[:160]
+
+
+def _bk_get(path):
+    import base64
+    import json as _j
+    import urllib.request
+    if not BACKUP_TOKEN:
+        return None
+    url = f"https://api.github.com/repos/{BACKUP_REPO}/contents/{path}?ref={BACKUP_BRANCH}"
+    try:
+        d = _j.loads(urllib.request.urlopen(
+            urllib.request.Request(url, headers=_bk_headers()),
+            timeout=60).read().decode())
+        return base64.b64decode(d["content"]).decode("utf-8")
+    except Exception:
+        return None
+
+
+def backup_now():
+    """把 6 张表全量备份：latest.json + 当天快照"""
+    import json as _j
+    data = {"time": dt.datetime.now().isoformat(timespec="seconds"), "tables": {}}
+    for t in _TABLES:
+        data["tables"][t] = q(t)
+    txt = _j.dumps(data, ensure_ascii=False, indent=1)
+    today = dt.date.today().strftime("%Y-%m-%d")
+    ok1, err = _bk_put("latest.json", txt)
+    _bk_put(f"daily/{today}.json", txt)
+    if ok1:
+        st.session_state["_bk_last"] = data["time"]
+        st.session_state["_bk_dirty"] = False
+    return ok1, err
+
+
+def maybe_auto_backup():
+    """有改动时自动备份（60 秒节流）"""
+    import time as _t
+    if not BACKUP_TOKEN:
+        return
+    if not st.session_state.get("_bk_dirty"):
+        return
+    now = _t.time()
+    if now - st.session_state.get("_bk_ts", 0) < 60:
+        return
+    st.session_state["_bk_ts"] = now
+    backup_now()
 
 
 def uid():
@@ -370,8 +461,35 @@ with tabs[5]:
                      use_container_width=True, hide_index=True)
 
 with tabs[6]:
-    st.subheader("数据导出 / 备份")
-    st.caption("建议每周点一次下载，留一份本地备份。")
+    st.subheader("数据导出 / 云端备份")
+    st.caption("每次增删改都会自动备份到云端（60 秒内合并一次），"
+               "并每天留一份快照。建议每周再下载一次本地 CSV。")
+    _last = st.session_state.get("_bk_last") or "尚未备份"
+    _c1, _c2 = st.columns(2)
+    with _c1:
+        st.caption(f"最近备份：{_last}｜目标：{BACKUP_REPO}")
+        if st.button("☁️ 立即备份到云端", key="bk_now"):
+            ok, err = backup_now()
+            st.success("已备份") if ok else st.error(f"失败：{err}")
+    with _c2:
+        _bk_txt = _bk_get("latest.json")
+        if _bk_txt:
+            st.download_button("💾 下载云端备份 JSON",
+                               _bk_txt.encode("utf-8"),
+                               file_name="house_backup.json",
+                               mime="application/json", key="bk_dl")
+            if st.button("♻️ 从云端备份恢复", key="bk_restore"):
+                import json as _j
+                d = _j.loads(_bk_txt)
+                n = 0
+                for t, rows in (d.get("tables") or {}).items():
+                    for r in rows or []:
+                        ok, _e = put(t, r)
+                        n += 1 if ok else 0
+                st.success(f"已恢复 {n} 条")
+        else:
+            st.caption("还没有云端备份")
+    st.markdown("---")
     for name, data in (("房间", rooms), ("租客", tenants), ("合同", leases),
                        ("收租", pays), ("支出", exps)):
         if data:
@@ -411,3 +529,9 @@ if IS_ADMIN and len(tabs) >= 8:
                     if st.button("🚫 停用 / 启用", key="adm_toggle"):
                         put("hr_users", {**row, "active": not row.get("active", True)})
                         st.rerun()
+
+# 每次打开页面时检查是否需要自动备份
+try:
+    maybe_auto_backup()
+except Exception:
+    pass
